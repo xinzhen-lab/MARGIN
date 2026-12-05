@@ -1,125 +1,182 @@
-# MARGIN: PET-free Mapping of Active Pelvic Bone Marrow from CT and Blood Tests
+# MARGIN — PET-free Mapping of Active Pelvic Bone Marrow from CT and Blood Tests
 
-**MARGIN** (Marrow Active Region Generative Identification Network) estimates PET-defined active bone marrow (ABM) in the pelvis from a radiotherapy planning CT, routine blood counts (WBC, PLT, Hb), age and sex. PET is required only for training; at inference the model needs CT and clinical variables alone.
+MARGIN (Marrow Active Region Generative Identification Network) estimates pelvic active bone marrow (ABM) from planning CT, routine blood counts, age, and sex. The `margin` Python package uses paired CT/PET data during training. Inference uses CT and clinical variables. Counterfactual PET and ABM maps are model predictions for research use. They do not measure marrow function or establish treatment effects.
 
-MARGIN has three components:
+The model contains four components:
 
-1. **CT-to-pseudo-PET synthesis** (CycleGAN) that produces a PET-like image from planning CT.
-2. **Hematology-guided conditional HVAE** that conditions the pseudo-PET representation on blood counts and demographics within a structural causal model, allowing single-variable blood-test interventions.
-3. **Active/inactive marrow disentanglement** (contrastive, Wasserstein-critic and pseudo-IBM adversarial losses) that separates ABM from inactive marrow features.
+1. A CycleGAN with ResNet generators and PatchGAN discriminators maps CT to pseudo-PET.
+2. A UKBB-192 hierarchical VAE (HVAE) refines pseudo-PET using `pa_x = [WBC, Hb, PLT, Age, Sex]`.
+3. An ABM disentanglement module separates ABM-sensitive and inactive-marrow features and predicts the ABM mask.
+4. An optional clinical structural causal model (SCM) propagates interventions through the configured clinical graph.
 
-The model was developed on one cohort and evaluated on four external cohorts covering three hospital sites and two public datasets:
+Counterfactual generation abducts the factual hierarchical latents and pixel-level residual once, then decodes factual and counterfactual PET with the same exogenous information and different `pa_x` values.
+
+## Study overview
+
+The study developed MARGIN on one cohort and evaluated it on four external cohorts.
 
 | Cohort | Source | Studies | Cancer types |
-|---|---|---|---|
+| --- | --- | ---: | --- |
 | DEV#1 | Sun Yat-sen University Cancer Center, YueXiu campus | 1,076 | NPC, CRC |
 | EX#1 | Sun Yat-sen University Cancer Center, HuangPu campus | 540 | NPC |
 | EX#2 | Jiangmen Central Hospital | 203 | NPC |
 | EX#3 | Soft-tissue-Sarcoma (public) | 25 | STS |
 | EX#4 | FDG-PET-CT-Lesions (public) | 734 | NSCLC, melanoma |
 
-MARGIN achieved a mean regional Dice of 83.2% on DEV#1 and 73.5–81.0% on the external cohorts.
+The study reported a mean regional Dice of 83.2% on DEV#1 and 73.5–81.0% across the external cohorts.
 
-> **Disclaimer.** MARGIN is a research tool. Its outputs are model predictions, not measurements of marrow function, and have not been validated prospectively. It is not intended for clinical decision-making. Any use in patient care is the sole responsibility of the user, and the authors provide the code without warranty of any kind, express or implied.
+<img width="539" height="684" alt="MARGIN study framework" src="https://github.com/user-attachments/assets/7f96f75f-36be-4d4d-8dd7-337d9dae9f29" />
 
-## Study overview
+**Figure 1. MARGIN study framework.** (a) Planning CT, blood counts and demographics support PET-free ABM mapping at inference. (b) CycleGAN learns CT-to-PET and PET-to-CT mappings. (c) A conditional HVAE refines pseudo-PET and generates counterfactual PET by changing clinical inputs while reusing the inferred patient-specific representation. (d) The clinical structural causal model can propagate interventions along the configured graph. (e) Feature disentanglement uses full and ABM-suppressed refined PET to learn active and inactive marrow representations. (f) Changes to WBC, PLT or Hb produce model-predicted differences in ABM maps.
 
-<img width="539" height="684" alt="image" src="https://github.com/user-attachments/assets/7f96f75f-36be-4d4d-8dd7-337d9dae9f29" />
+The model is intended for research use and has yet to undergo prospective validation.
 
-Fig. 1 | MARGIN framework for PET-free localization of active bone marrow and model-based counterfactual mapping. a, MARGIN combines planning computed tomography (CT), blood counts and demographic variables to estimate patient-specific active bone marrow (ABM) without PET at inference. CT-to-pseudo-PET synthesis, hematology-guided image generation and active/inactive marrow disentanglement are detailed in b–e. b, CycleGAN-based synthesis learns CT-to-PET and PET-to-CT mappings using adversarial and cycle-consistency objectives; only the CT-to-PET generator is used at inference. c, Conditional hierarchical variational autoencoder (HVAE). White blood cell count (WBC), platelet count (PLT), hemoglobin (Hb), age and sex condition the latent representation. The inference path estimates patient-specific latent variables from pseudo-PET; the generative path reconstructs images using observed parent values or produces model-based counterfactual images using altered values. d, Structural causal model specifying dependencies among the clinical variables and the image. Inferred exogenous variables provide patient-specific context for the model's abduction, action and prediction steps. e, Active/inactive marrow disentanglement. Positive samples contain ABM and inactive bone marrow (IBM), whereas negative samples contain IBM only. A contrast loss separates their ABM features, while a Wasserstein critic and pseudo-IBM adversarial loss align IBM feature distributions. f, Single-variable interventions on WBC, PLT or Hb generate model-predicted ABM maps from a patient's baseline representation. Physician-selected or subsequently measured blood-test values can be used to explore spatial changes relevant to ABM-sparing planning; these maps are predictions, not observed treatment effects. PET, positron-emission tomography.
+## Installation
 
-<!-- Replace with Fig. 1 of the paper, saved as figures/overview.png -->
-
-## Repository structure
-
-```
-MARGIN/
-├── configs/            # training and inference configuration files
-├── data/
-│   └── example/        # de-identified example case (CT + clinical variables)
-├── margin/             # model code (CycleGAN, conditional HVAE, disentanglement)
-├── scripts/
-│   ├── train.py        # training
-│   ├── infer.py        # ABM prediction from CT + blood tests
-│   └── intervene.py    # single-variable blood-test interventions
-├── checkpoints/        # pretrained weights (see "Pretrained model")
-├── requirements.txt
-└── README.md
-```
-
-<!-- Edit this tree to match the files you actually upload. -->
-
-## Requirements
-
-- Python [3.x]
-- PyTorch [x.x] with CUDA [x.x]
-- See `requirements.txt` for the full list of packages and versions.
-
-Experiments in the paper were run on four NVIDIA RTX A6000 GPUs. Inference runs on a single GPU.
+Python 3.10 or newer is recommended. Run the commands below from the repository root.
 
 ```bash
-git clone https://github.com/xinzhen-lab/[REPO-NAME].git
-cd [REPO-NAME]
+git clone https://github.com/xinzhen-lab/MARGIN.git
+cd MARGIN
 pip install -r requirements.txt
 ```
 
-## Data preparation
-
-Each case requires:
-
-- **Planning CT** (DICOM or NIfTI).
-- **Clinical variables**: WBC (×10⁹/L), PLT (×10⁹/L), Hb (g/L), age (years) and sex. Enter them in `data/example/clinical.csv`, one row per case.
-- **For training only**: paired ¹⁸F-FDG PET, registered to CT, and the PET-defined ABM mask.
-
-Preprocessing follows the paper: PET is converted to SUV and clipped to 0.01–7, PET is registered to CT with CT as the fixed image, and both are resampled to 192 × 192 pixels in the transverse plane.
-
-## Pretrained model
-
-Pretrained weights trained on DEV#1 are available at [link]. Place them in `checkpoints/`.
-
-## Usage
-
-**Predict ABM from CT and blood tests**
+For development and tests:
 
 ```bash
-python scripts/infer.py --ct data/example/ct.nii.gz --clinical data/example/clinical.csv --checkpoint checkpoints/margin.pth --output results/
+pip install -r requirements-dev.txt
+pytest -q
+ruff check .
 ```
 
-The script writes the pseudo-PET image and the predicted ABM mask for each case.
+## Data
 
-**Simulate a blood-test change**
+The default dataset layout is:
+
+```text
+dataset/
+  ct_png/
+    CASE001.png
+  pet_png/
+    CASE001.png
+  abm_mask_png/
+    CASE001.png
+  clinical.xlsx
+```
+
+The Excel workbook uses these columns:
+
+| Column | Description |
+| --- | --- |
+| `sample_id` | Unique image/sample identifier |
+| `WBC` | White blood cell count |
+| `Hb` | Hemoglobin |
+| `PLT` | Platelet count |
+| `Age` | Age |
+| `Sex` | Binary numeric value, `0` or `1` |
+| `Split` | Optional `train`, `valid`, or `test` assignment |
+
+CT and PET inputs must be single-channel PNG files with values in `[0, 255]`. ABM masks may use any zero/background and positive/foreground integer scale. Images are resized to `192 x 192`; masks use nearest-neighbor resizing. All slices from one patient must remain in the same data split.
+
+For datasets with multiple slices per patient, assign `Split` at the patient level in the workbook. When `Split` is absent, the preparation script randomly partitions individual samples using `--valid-ratio` and `--test-ratio` (both default to `0.15`) and `--seed` (default `7`).
+
+## Manifest Preparation
 
 ```bash
-python scripts/intervene.py --ct data/example/ct.nii.gz --clinical data/example/clinical.csv --variable WBC --value 6.5 --checkpoint checkpoints/margin.pth --output results/
+python scripts/prepare_manifest.py --excel dataset/clinical.xlsx --output-dir dataset/manifests --ct-dir dataset/ct_png --pet-dir dataset/pet_png --abm-dir dataset/abm_mask_png
 ```
 
-The output is the model-predicted ABM map after setting one blood-test variable to a new value with the others held fixed. These maps are model predictions, not observed treatment effects.
+This creates `train.jsonl`, `valid.jsonl`, `test.jsonl`, and `clinical_stats.json`. The statistics file is calculated from the training split and must remain in the same directory as all three manifests.
 
-**Train**
+If paths are stored in Excel, pass `--ct-col`, `--pet-col`, and `--abm-col`. Relative path values are resolved from the workbook directory unless the corresponding image directory is supplied. Custom column names can be supplied with the corresponding `--*-col` arguments.
+
+## Training
+
+Train synthesis, then HVAE refinement, then the full ABM model. The optional clinical SCM trains separately. Each stage writes `*_epoch_N.pt`, `*_latest.pt`, and `*_best.pt` checkpoints.
+
+### 1. CT-to-PET synthesis
 
 ```bash
-python scripts/train.py --config configs/train.yaml
+python scripts/train.py --stage synthesis --manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl --epochs 100 --batch-size 8 --save-dir runs/synthesis
 ```
 
-<!-- Replace the commands and arguments above with those of your actual scripts. -->
+### 2. HVAE refinement
 
-## Data availability
+HVAE training requires the trained synthesis checkpoint.
+Validation and the exported `causal_state` use an exponential moving average of the HVAE parameters; raw training parameters and EMA parameters are both retained for exact resume behavior.
 
-Patient data from DEV#1, EX#1 and EX#2 are not publicly available because of ethics restrictions. De-identified data may be made available to qualified researchers on reasonable request to the corresponding authors, subject to ethics approval and a data use agreement. EX#3 and EX#4 are public datasets: [Soft-tissue-Sarcoma dataset link] and [FDG-PET-CT-Lesions dataset link].
-
-## Citation
-
-If you use this code, please cite:
-
+```bash
+python scripts/train.py --stage hvae --manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl --load-synthesis runs/synthesis/synthesis_best.pt --epochs 100 --batch-size 8 --save-dir runs/hvae
 ```
-[Authors]. Generative mapping of active pelvic bone marrow from computed tomography and blood measurements. [Journal], [year]. [DOI]
+
+### 3. Clinical SCM (optional)
+
+The SCM is required only for graph-propagated interventions. Direct single-variable interventions do not require it.
+
+```bash
+python scripts/train_scm.py --train-manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl --epochs 200 --batch-size 32 --save-dir runs/scm
 ```
+
+### 4. Full ABM model
+
+Full training requires both synthesis and HVAE checkpoints.
+
+```bash
+python scripts/train.py --stage full --manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl --load-synthesis runs/synthesis/synthesis_best.pt --load-hvae runs/hvae/hvae_best.pt --epochs 100 --batch-size 8 --save-dir runs/full
+```
+
+The disentanglement stage uses full refined PET as the positive input and `refined_pet * (1 - abm_mask)` as the ABM-suppressed input. The ABM branch has auxiliary mask supervision; the inactive-marrow branch is constrained by spatial Wasserstein alignment and ABM-suppressed image reconstruction. The final segmentation decoder receives CT and ABM features only.
+
+Resume any interrupted stage with its latest checkpoint. `--epochs` is the total target epoch count.
+
+```bash
+python scripts/train.py --stage full --manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl --resume runs/full/full_latest.pt --epochs 100 --save-dir runs/full
+python scripts/train_scm.py --train-manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl --resume runs/scm/scm_latest.pt --epochs 200 --save-dir runs/scm
+```
+
+## Inference
+
+A full-stage checkpoint is required for ABM and counterfactual output. Factual inference needs CT and clinical values; PET and ABM masks are not required.
+
+### Direct intervention
+
+Direct intervention changes the selected raw clinical value while keeping all other parent values fixed. Values are normalized with `clinical_stats.json` before HVAE decoding.
+
+```bash
+python scripts/infer_counterfactual.py --checkpoint runs/full/full_best.pt --manifest dataset/manifests/test.jsonl --sample-id CASE001 --wbc-scale 1.2 --output-dir runs/counterfactual_CASE001
+```
+
+Absolute values can be set with `--wbc-value`, `--hb-value`, `--plt-value`, `--age-value`, and `--sex-value`. Multiplicative changes are available through `--wbc-scale`, `--hb-scale`, and `--plt-scale`.
+
+### SCM intervention
+
+```bash
+python scripts/infer_counterfactual.py --checkpoint runs/full/full_best.pt --manifest dataset/manifests/test.jsonl --sample-id CASE001 --use-scm --scm-checkpoint runs/scm/scm_best.pt --wbc-scale 1.2 --output-dir runs/counterfactual_CASE001_scm
+```
+
+SCM mode applies the intervention through the graph defined in `ClinicalSCM`; direct intervention is the default.
+
+The inference command saves the input CT, pseudo-PET, factual refined PET, counterfactual PET, and both ABM probability maps as PNGs. It also writes `counterfactual.pt` with the output tensors and `counterfactual_summary.json` with the factual and counterfactual clinical values. Use `--device auto`, `--device cpu`, or `--device cuda` to select the device, and `--seed` to override the seed stored in the checkpoint configuration.
+
+## Case Viewer
+
+```bash
+python scripts/view_case.py --checkpoint runs/full/full_best.pt --manifest dataset/manifests/test.jsonl --sample-id CASE001 --mode all --output-dir runs/view_CASE001
+```
+
+Available modes are:
+
+- `synthesis`: CT and pseudo-PET only; accepts synthesis, HVAE, or full checkpoints.
+- `abm`: pseudo-PET, refined PET, and factual ABM probability.
+- `counterfactual`: factual and counterfactual PET/ABM outputs.
+- `all`: all available outputs.
+
+Use `--device auto`, `--device cpu`, or `--device cuda` to select the inference device.
 
 ## License
 
-This code is released for academic and research use only. See `LICENSE` for details. For commercial use or other inquiries, please contact Prof. Xin Zhen (xinzhen@smu.edu.cn).
+MARGIN is released under the [BSD 3-Clause License](LICENSE). Attribution for third-party code appears in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Note
+## Data availability
 
-- The code is provided as research code and may contain bugs. It will be updated periodically.
-- Questions and bug reports are welcome via GitHub Issues.
+Patient data from DEV#1, EX#1 and EX#2 are subject to ethics restrictions. De-identified data may be made available to qualified researchers on reasonable request to the corresponding authors, subject to ethics approval and a data use agreement. EX#3 (Soft-tissue-Sarcoma) and EX#4 (FDG-PET-CT-Lesions) are public datasets.
