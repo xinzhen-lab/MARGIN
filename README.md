@@ -87,6 +87,20 @@ python scripts/view_case.py --mode abm --checkpoint runs/full/full_best.pt \
   --manifest dataset/manifests/test.jsonl --sample-id CASE001 --output-dir runs/abm_CASE001
 ```
 
+**Predict ABM from paired CT/PET without measured clinical variables**
+
+Train the clinical predictor on the development cohort using paired CT/PET, measured clinical values, and the full ABM model's training statistics. For PET-assisted inference, each manifest record needs `id`, `ct`, and `pet`.
+
+```bash
+python scripts/train_clinical_predictor.py --abm-checkpoint runs/full/full_best.pt \
+  --train-manifest dataset/manifests/train.jsonl --valid-manifest dataset/manifests/valid.jsonl \
+  --output runs/clinical_predictor/best.pt
+
+python scripts/view_case.py --mode abm --checkpoint runs/full/full_best.pt \
+  --manifest dataset/manifests/public_ct_pet.jsonl --sample-id CASE001 \
+  --clinical-predictor-checkpoint runs/clinical_predictor/best.pt --output-dir runs/public_CASE001
+```
+
 **Compare with a 20% increase in WBC**
 
 ```bash

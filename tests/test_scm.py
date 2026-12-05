@@ -1,7 +1,12 @@
+import json
 import math
+import runpy
+import sys
+from pathlib import Path
 
 import pyro
 import torch
+from PIL import Image
 
 from margin.checkpointing import (
     capture_rng_state,
@@ -11,6 +16,7 @@ from margin.checkpointing import (
     load_module_state,
 )
 from margin.config import MAGRINConfig
+from margin.models.clinical_predictor import ImageClinicalPredictor
 from margin.models.scm import ClinicalSCM
 
 
@@ -92,3 +98,67 @@ def test_scm_svi_and_checkpoint_roundtrip(tmp_path) -> None:
         not torch.equal(old, new)
         for old, new in zip(before, restored_model.parameters())
     )
+
+
+def test_view_case_estimates_conditions_from_ct_and_pet(tmp_path, monkeypatch) -> None:
+    config = MAGRINConfig()
+    config.data.image_size = 8
+    config_payload = config_to_dict(config)
+    full_checkpoint = tmp_path / "full.pt"
+    predictor_checkpoint = tmp_path / "predictor.pt"
+    stats = {
+        "binary_clinical": ["sex"],
+        "stats": {name: {"mean": 0, "std": 1} for name in config.data.clinical_order[:-1]},
+    }
+    torch.save(
+        {"stage": "full", "config": config_payload, "model_state": {}, "clinical_stats": stats},
+        full_checkpoint,
+    )
+    torch.save(
+        {
+            "stage": "clinical_predictor",
+            "config": config_payload,
+            "model_state": ImageClinicalPredictor(config.data).state_dict(),
+            "clinical_stats": stats,
+        },
+        predictor_checkpoint,
+    )
+    Image.new("L", (8, 8)).save(tmp_path / "ct.png")
+    Image.new("L", (8, 8), color=255).save(tmp_path / "pet.png")
+    manifest = tmp_path / "public.jsonl"
+    manifest.write_text('{"id":"CASE001","ct":"ct.png","pet":"pet.png"}\n', encoding="utf-8")
+    output = tmp_path / "output"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "view_case.py"
+    monkeypatch.syspath_prepend(str(script.parent))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(script), "--mode", "abm", "--checkpoint", str(full_checkpoint),
+            "--manifest", str(manifest), "--sample-id", "CASE001",
+            "--clinical-predictor-checkpoint", str(predictor_checkpoint),
+            "--device", "cpu", "--seed", "11", "--output-dir", str(output),
+        ],
+    )
+
+    class RecordingABM(torch.nn.Module):
+        def __init__(self, config):
+            super().__init__()
+
+        def predict_abm(self, ct, clinical):
+            assert clinical.shape == (1, 5)
+            assert torch.isfinite(clinical).all()
+            return {"pseudo_pet": ct, "refined_pet": ct, "abm_logits": ct}
+
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setitem(main.__globals__, "MAGRINModel", RecordingABM)
+    main()
+    summary_path = output / "CASE001_estimated_conditions.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["clinical_source"] == "ct_pet_predictor"
+    assert summary["seed"] == 11
+    assert list(summary["clinical_model_inputs"]) == list(config.data.clinical_order)
+    assert summary["estimated_clinical_values"]["sex"] in (0.0, 1.0)
+    assert (output / "CASE001_imputed_abm_prob.png").is_file()
+    main()
+    assert json.loads(summary_path.read_text(encoding="utf-8")) == summary

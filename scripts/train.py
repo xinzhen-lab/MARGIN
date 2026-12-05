@@ -391,6 +391,7 @@ def main() -> None:
         if stage == "full":
             checkpoint["model_state"] = model.state_dict()
             checkpoint["disentanglement_state"] = model.disentangler.state_dict()
+            checkpoint["clinical_stats"] = dataset.clinical_stats
         epoch_path = save_dir / f"{stage}_epoch_{epoch + 1}.pt"
         latest_path = save_dir / f"{stage}_latest.pt"
         best_path = save_dir / f"{stage}_best.pt"

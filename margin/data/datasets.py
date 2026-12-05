@@ -70,6 +70,8 @@ class MAGRINDataset(Dataset):
         with_ct: bool = True,
         with_pet: bool = True,
         with_masks: bool = True,
+        *,
+        with_clinical: bool = True,
     ):
         self.manifest_path = Path(manifest_path)
         self.root = self.manifest_path.parent
@@ -89,11 +91,12 @@ class MAGRINDataset(Dataset):
         self.with_ct = with_ct
         self.with_pet = with_pet
         self.with_masks = with_masks
+        self.with_clinical = with_clinical
         self.samples = self._load_manifest()
         if not self.samples:
             raise ValueError(f"Manifest contains no samples: {self.manifest_path}")
         self._validate_manifest_samples()
-        self.clinical_stats = self._load_clinical_stats()
+        self.clinical_stats = self._load_clinical_stats() if with_clinical else {}
 
     def _load_manifest(self) -> List[Dict[str, Any]]:
         samples: List[Dict[str, Any]] = []
@@ -175,33 +178,34 @@ class MAGRINDataset(Dataset):
             seen_ids.add(sample_id)
             sample["id"] = sample_id
 
-            clinical = sample.get("clinical")
-            if not isinstance(clinical, dict):
-                raise ValueError(f"Sample {sample_id} is missing clinical data.")
-            missing_clinical = [
-                name for name in self.data_config.clinical_order if name not in clinical
-            ]
-            if missing_clinical:
-                raise ValueError(
-                    f"Sample {sample_id} is missing clinical values: {missing_clinical}"
-                )
-            try:
-                clinical_values = {
-                    name: float(clinical[name])
-                    for name in self.data_config.clinical_order
-                }
-            except (TypeError, ValueError) as error:
-                raise ValueError(
-                    f"Sample {sample_id} has non-numeric clinical values."
-                ) from error
-            if not all(math.isfinite(value) for value in clinical_values.values()):
-                raise ValueError(
-                    f"Sample {sample_id} has non-finite clinical values."
-                )
-            if clinical_values.get("sex") not in {0.0, 1.0}:
-                raise ValueError(
-                    f"Sample {sample_id} sex must be encoded as 0 or 1."
-                )
+            if self.with_clinical:
+                clinical = sample.get("clinical")
+                if not isinstance(clinical, dict):
+                    raise ValueError(f"Sample {sample_id} is missing clinical data.")
+                missing_clinical = [
+                    name for name in self.data_config.clinical_order if name not in clinical
+                ]
+                if missing_clinical:
+                    raise ValueError(
+                        f"Sample {sample_id} is missing clinical values: {missing_clinical}"
+                    )
+                try:
+                    clinical_values = {
+                        name: float(clinical[name])
+                        for name in self.data_config.clinical_order
+                    }
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        f"Sample {sample_id} has non-numeric clinical values."
+                    ) from error
+                if not all(math.isfinite(value) for value in clinical_values.values()):
+                    raise ValueError(
+                        f"Sample {sample_id} has non-finite clinical values."
+                    )
+                if clinical_values.get("sex") not in {0.0, 1.0}:
+                    raise ValueError(
+                        f"Sample {sample_id} sex must be encoded as 0 or 1."
+                    )
 
             for key in required_paths:
                 raw_path = sample.get(key)
@@ -272,15 +276,13 @@ class MAGRINDataset(Dataset):
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
         sample = self.samples[index]
-        clinical = self._load_clinical(sample["clinical"])
-        output: Dict[str, Any] = {
-            "clinical": clinical["clinical"],
-            "clinical_raw": clinical["clinical_raw"],
-            "sample_id": sample["id"],
-        }
-        for idx_name, name in enumerate(self.data_config.clinical_order):
-            output[name] = clinical["clinical"][idx_name].unsqueeze(0)
-            output[f"raw_{name}"] = clinical["clinical_raw"][idx_name].unsqueeze(0)
+        output: Dict[str, Any] = {"sample_id": sample["id"]}
+        if self.with_clinical:
+            clinical = self._load_clinical(sample["clinical"])
+            output.update(clinical)
+            for index, name in enumerate(self.data_config.clinical_order):
+                output[name] = clinical["clinical"][index].unsqueeze(0)
+                output[f"raw_{name}"] = clinical["clinical_raw"][index].unsqueeze(0)
 
         if self.with_ct:
             ct_path = self._resolve(sample["ct"])

@@ -1,4 +1,5 @@
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -10,6 +11,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from infer_counterfactual import (
     _apply_raw_intervention,
+    _denormalize_clinical,
     _load_checkpoint_into,
     _normalize_clinical,
     _resolve_device,
@@ -33,6 +35,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--scm-checkpoint", default=None)
     parser.add_argument("--use-scm", action="store_true")
+    parser.add_argument(
+        "--clinical-predictor-checkpoint",
+        help="With --mode abm, estimate missing clinical conditions from paired CT and PET.",
+    )
     parser.add_argument("--wbc-scale", type=float, default=1.0)
     parser.add_argument("--hb-scale", type=float, default=1.0)
     parser.add_argument("--plt-scale", type=float, default=1.0)
@@ -49,6 +55,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.clinical_predictor_checkpoint and args.mode != "abm":
+        raise ValueError("--clinical-predictor-checkpoint requires --mode abm.")
     if args.use_scm and args.mode not in {"counterfactual", "all"}:
         raise ValueError("--use-scm is only valid for counterfactual or all mode.")
     device = _resolve_device(args.device)
@@ -64,6 +72,7 @@ def main() -> None:
             f"{sorted(allowed_stages)}, got {checkpoint_stage!r}."
         )
     config = config_from_payload(checkpoint["config"])
+    abm_clinical_stats = checkpoint.get("clinical_stats")
     seed = config.optim.seed if args.seed is None else args.seed
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -76,22 +85,27 @@ def main() -> None:
         load_module_state(model, checkpoint, "model")
     model.eval()
 
+    impute_clinical = args.clinical_predictor_checkpoint is not None
     dataset = MAGRINDataset(
-        args.manifest, config.data, with_pet=False, with_masks=False
+        args.manifest,
+        config.data,
+        with_pet=impute_clinical,
+        with_masks=False,
+        with_clinical=not impute_clinical,
     )
     target_sample = dataset.get_by_id(args.sample_id)
 
     ct = target_sample["ct"].unsqueeze(0).to(device)
-    clinical = target_sample["clinical"].unsqueeze(0).to(device)
-    clinical_raw = target_sample["clinical_raw"].unsqueeze(0).to(device)
-    order_names = list(config.data.clinical_order)
-    order = {name: idx for idx, name in enumerate(order_names)}
-
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     cf_out = None
+    estimated_conditions = None
     if args.mode in {"counterfactual", "all"}:
+        clinical = target_sample["clinical"].unsqueeze(0).to(device)
+        clinical_raw = target_sample["clinical_raw"].unsqueeze(0).to(device)
+        order_names = list(config.data.clinical_order)
+        order = {name: idx for idx, name in enumerate(order_names)}
         if args.use_scm:
             if not args.scm_checkpoint:
                 raise ValueError("--use-scm requires --scm-checkpoint")
@@ -133,6 +147,35 @@ def main() -> None:
         with torch.no_grad():
             factual = {"pseudo_pet": model.translate_ct_to_pet(ct)}
     else:
+        if impute_clinical:
+            from margin.models.clinical_predictor import ImageClinicalPredictor
+
+            predictor_checkpoint = load_checkpoint(args.clinical_predictor_checkpoint)
+            if predictor_checkpoint.get("stage") != "clinical_predictor":
+                raise ValueError("Expected a clinical predictor checkpoint.")
+            predictor_config = config_from_payload(predictor_checkpoint["config"])
+            if predictor_config.data != config.data:
+                raise ValueError("Predictor and ABM checkpoints use different data configurations.")
+            stats = predictor_checkpoint["clinical_stats"]
+            if abm_clinical_stats is not None and stats != abm_clinical_stats:
+                raise ValueError("Predictor and ABM checkpoints use different clinical statistics.")
+            predictor = ImageClinicalPredictor(config.data).to(device).eval()
+            load_module_state(predictor, predictor_checkpoint, "model")
+            clinical = predictor.estimate(ct, target_sample["pet"].unsqueeze(0).to(device))
+            order_names = list(config.data.clinical_order)
+            if not torch.isfinite(clinical).all():
+                raise ValueError("The clinical predictor produced non-finite conditions.")
+            clinical_raw = _denormalize_clinical(clinical, order_names, stats)
+            estimated_conditions = {
+                "sample_id": args.sample_id,
+                "clinical_source": "ct_pet_predictor",
+                "clinical_predictor_checkpoint": args.clinical_predictor_checkpoint,
+                "seed": seed,
+                "clinical_model_inputs": dict(zip(order_names, clinical[0].tolist())),
+                "estimated_clinical_values": dict(zip(order_names, clinical_raw[0].tolist())),
+            }
+        else:
+            clinical = target_sample["clinical"].unsqueeze(0).to(device)
         factual = model.predict_abm(ct, clinical)
 
     _save_tensor_png(ct.squeeze(0), output_dir / f"{args.sample_id}_ct.png")
@@ -146,11 +189,16 @@ def main() -> None:
             factual["refined_pet"].squeeze(0),
             output_dir / f"{args.sample_id}_refined_pet.png",
         )
+        suffix = "imputed" if estimated_conditions is not None else "factual"
         _save_tensor_png(
             factual["abm_logits"].sigmoid().squeeze(0),
-            output_dir / f"{args.sample_id}_factual_abm_prob.png",
+            output_dir / f"{args.sample_id}_{suffix}_abm_prob.png",
             unit_interval=True,
         )
+
+    if estimated_conditions is not None:
+        summary_path = output_dir / f"{args.sample_id}_estimated_conditions.json"
+        summary_path.write_text(json.dumps(estimated_conditions, indent=2), encoding="utf-8")
 
     if cf_out is not None:
         _save_tensor_png(
