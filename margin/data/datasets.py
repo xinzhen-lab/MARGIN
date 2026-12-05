@@ -26,7 +26,8 @@ def _load_array(path: Path) -> Tensor:
         except TypeError:
             tensor = torch.load(path, map_location="cpu")
     elif suffix in IMAGE_SUFFIXES:
-        tensor = torch.from_numpy(np.array(Image.open(path)))
+        with Image.open(path) as image:
+            tensor = torch.from_numpy(np.array(image))
     else:
         raise ValueError(f"Unsupported file type: {path}")
 
@@ -97,10 +98,20 @@ class MAGRINDataset(Dataset):
     def _load_manifest(self) -> List[Dict[str, Any]]:
         samples: List[Dict[str, Any]] = []
         with self.manifest_path.open("r", encoding="utf-8-sig") as handle:
-            for line in handle:
+            for line_number, line in enumerate(handle, start=1):
                 line = line.strip()
                 if line:
-                    samples.append(json.loads(line))
+                    try:
+                        sample = json.loads(line)
+                    except json.JSONDecodeError as error:
+                        raise ValueError(
+                            f"Invalid JSON in {self.manifest_path}:{line_number}: {error.msg}"
+                        ) from error
+                    if not isinstance(sample, dict):
+                        raise ValueError(
+                            f"Expected a JSON object in {self.manifest_path}:{line_number}."
+                        )
+                    samples.append(sample)
         return samples
 
     def _load_clinical_stats(self) -> Dict[str, Any]:
@@ -155,12 +166,14 @@ class MAGRINDataset(Dataset):
             required_paths.append("abm_mask")
 
         for sample in self.samples:
-            sample_id = str(sample.get("id", "")).strip()
+            raw_id = sample.get("id")
+            sample_id = str(raw_id).strip() if raw_id is not None else ""
             if not sample_id:
                 raise ValueError("Every manifest record must have a non-empty id.")
             if sample_id in seen_ids:
                 raise ValueError(f"Duplicate sample id in manifest: {sample_id}")
             seen_ids.add(sample_id)
+            sample["id"] = sample_id
 
             clinical = sample.get("clinical")
             if not isinstance(clinical, dict):
@@ -203,6 +216,12 @@ class MAGRINDataset(Dataset):
     def __len__(self) -> int:
         return len(self.samples)
 
+    def get_by_id(self, sample_id: str) -> Dict[str, Any]:
+        for index, sample in enumerate(self.samples):
+            if sample["id"] == sample_id:
+                return self[index]
+        raise ValueError(f"Sample id not found: {sample_id}")
+
     def _resolve(self, raw_path: str) -> Path:
         path = Path(raw_path)
         return path if path.is_absolute() else self.root / path
@@ -217,6 +236,11 @@ class MAGRINDataset(Dataset):
         return image
 
     def _validate_image(self, image: Tensor, path: Path) -> None:
+        if image.ndim != 3:
+            raise ValueError(
+                f"Expected an image with shape [channels, height, width] in {path}, "
+                f"got {tuple(image.shape)}."
+            )
         if image.shape[0] != self.data_config.image_channels:
             raise ValueError(
                 f"Expected {self.data_config.image_channels} channel(s), got "
@@ -246,7 +270,7 @@ class MAGRINDataset(Dataset):
             "clinical_raw": torch.tensor(raw_values, dtype=torch.float32),
         }
 
-    def __getitem__(self, index: int) -> Dict[str, Tensor]:
+    def __getitem__(self, index: int) -> Dict[str, Any]:
         sample = self.samples[index]
         clinical = self._load_clinical(sample["clinical"])
         output: Dict[str, Any] = {

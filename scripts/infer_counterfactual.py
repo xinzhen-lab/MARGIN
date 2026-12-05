@@ -160,13 +160,7 @@ def main() -> None:
         with_pet=False,
         with_masks=False,
     )
-    target_sample = None
-    for sample in dataset:
-        if sample["sample_id"] == args.sample_id:
-            target_sample = sample
-            break
-    if target_sample is None:
-        raise ValueError(f"Sample id not found: {args.sample_id}")
+    target_sample = dataset.get_by_id(args.sample_id)
 
     ct = target_sample["ct"].unsqueeze(0).to(device)
     clinical = target_sample["clinical"].unsqueeze(0).to(device)

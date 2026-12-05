@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-MAGRIN includes implementations derived from the projects listed below. Their
+MARGIN includes implementations derived from the projects listed below. Their
 copyright notices and license terms are retained here.
 
 ## causal-gen-main

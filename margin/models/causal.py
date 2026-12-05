@@ -447,6 +447,8 @@ class HVAE(nn.Module):
                 r_scale = r_scale * t if t is not None else r_scale
                 cf_zs.append(r_loc + r_scale * u)
             return cf_zs
+        if self.cond_prior:
+            return [stat["z"] for stat in q_stats]
         return q_stats
 
     def forward_latents(

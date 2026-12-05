@@ -1,6 +1,6 @@
 import json
-from pathlib import Path
 import random
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -20,13 +20,13 @@ from margin.config import (
     MAGRINConfig,
     SynthesisConfig,
 )
-from margin.models.causal import DGaussNet
-from margin.data.manifest import build_manifests_from_excel
 from margin.data.datasets import (
     MAGRINDataset,
     _normalize_png_tensor,
     validate_compatible_datasets,
 )
+from margin.data.manifest import build_manifests_from_excel
+from margin.models.causal import ConditionalHVAERefiner, DGaussNet
 from margin.models.disentanglement import ABMDisentangler, _spatial_vectors
 from margin.models.dscm import MAGRINDSCM
 from margin.models.synthesis import CycleSynthesisModel
@@ -185,6 +185,37 @@ def test_manifest_uses_first_sheet_and_excel_relative_paths(tmp_path) -> None:
         validate_compatible_datasets(dataset, dataset)
 
 
+def test_get_by_id_decodes_only_matching_image(tmp_path) -> None:
+    Image.new("L", (8, 8)).save(tmp_path / "ct.png")
+    (tmp_path / "invalid.png").write_text("invalid image", encoding="utf-8")
+    clinical = {"wbc": 5.0, "hb": 130.0, "plt": 220.0, "age": 50.0, "sex": 0}
+    rows = [
+        {"id": "OTHER", "ct": "invalid.png", "clinical": clinical},
+        {"id": "CASE001", "ct": "ct.png", "clinical": clinical},
+    ]
+    manifest = tmp_path / "test.jsonl"
+    manifest.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    stats = {
+        "clinical_order": list(clinical),
+        "binary_clinical": ["sex"],
+        "stats": {key: {"mean": 0, "std": 1} for key in clinical if key != "sex"},
+    }
+    (tmp_path / "clinical_stats.json").write_text(json.dumps(stats), encoding="utf-8")
+    dataset = MAGRINDataset(
+        str(manifest), DataConfig(image_size=8), with_pet=False, with_masks=False
+    )
+    assert dataset.get_by_id("CASE001")["ct"].shape == (1, 8, 8)
+    with pytest.raises(ValueError, match="Sample id not found: MISSING"):
+        dataset.get_by_id("MISSING")
+
+
+def test_invalid_manifest_reports_line_number(tmp_path) -> None:
+    manifest = tmp_path / "test.jsonl"
+    manifest.write_text("\n{invalid}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"test\.jsonl:2"):
+        MAGRINDataset(str(manifest), DataConfig())
+
+
 def test_png_255_normalization_does_not_misread_low_dynamic_range() -> None:
     pixels = torch.tensor([0.0, 1.0, 255.0])
     normalized = _normalize_png_tensor(pixels)
@@ -289,3 +320,20 @@ def test_null_intervention_returns_factual_refined_pet() -> None:
     clinical = torch.zeros(1, 1)
     output = dscm.counterfactual_decode(pseudo_pet, clinical, clinical)
     assert torch.equal(output["counterfactual_pet"], output["factual_pet"])
+
+
+def test_conditional_prior_refines_with_posterior_latents() -> None:
+    config = CausalConfig(
+        input_res=4,
+        enc_arch="4b1d4,1b1",
+        dec_arch="1b1,4b1",
+        widths=(8, 8),
+        z_dim=2,
+        cond_prior=True,
+    )
+    model = ConditionalHVAERefiner(config, DataConfig(image_size=4)).eval()
+    pseudo_pet = torch.zeros(1, 1, 4, 4)
+    with torch.no_grad():
+        refined = model.refine(pseudo_pet, torch.zeros(1, 5))
+    assert refined.shape == pseudo_pet.shape
+    assert torch.isfinite(refined).all()

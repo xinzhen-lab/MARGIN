@@ -2,23 +2,12 @@ import json
 import math
 import random
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence
 
 import pandas as pd
 
 
-DEFAULT_REQUIRED_COLUMNS = {
-    "id": None,
-    "ct": None,
-    "pet": None,
-    "abm_mask": None,
-    "wbc": None,
-    "hb": None,
-    "plt": None,
-    "age": None,
-    "sex": None,
-    "split": None,
-}
+CLINICAL_COLUMNS = ("wbc", "hb", "plt", "age", "sex")
 
 
 def _resolve_record_path(base_dir: Optional[Path], raw_value: Optional[str], sample_id: str, suffix: str) -> Optional[str]:
@@ -40,8 +29,8 @@ def _compute_stats(records: List[Dict], continuous_keys: Sequence[str], binary_k
     stats: Dict[str, Dict[str, float]] = {}
     for key in continuous_keys:
         values = [float(record["clinical"][key]) for record in records]
-        mean = sum(values) / max(len(values), 1)
-        variance = sum((x - mean) ** 2 for x in values) / max(len(values), 1)
+        mean = sum(values) / len(values)
+        variance = sum((x - mean) ** 2 for x in values) / len(values)
         stats[key] = {"mean": mean, "std": variance**0.5 if variance > 0 else 1.0}
     for key in binary_keys:
         stats[key] = {"mean": 0.0, "std": 1.0}
@@ -58,7 +47,7 @@ def _split_records(
     if split_column:
         buckets = {"train": [], "valid": [], "test": []}
         for record in records:
-            split = str(record.pop("_split")).lower()
+            split = str(record.pop("_split")).strip().lower()
             if split in {"train", "tr", "training"}:
                 buckets["train"].append(record)
             elif split in {"valid", "val", "validation", "dev"}:
@@ -99,7 +88,7 @@ def build_manifests_from_excel(
     seed: int,
     binary_keys: Sequence[str],
 ) -> Dict[str, str]:
-    if valid_ratio < 0 or test_ratio < 0 or valid_ratio + test_ratio >= 1:
+    if not (0 <= valid_ratio and 0 <= test_ratio and valid_ratio + test_ratio < 1):
         raise ValueError("valid_ratio and test_ratio must be non-negative and sum to less than 1.")
     excel_file = Path(excel_path).resolve()
     output_path = Path(output_dir).resolve()
@@ -112,9 +101,14 @@ def build_manifests_from_excel(
         column_map = dict(column_map)
         column_map["split"] = None
 
-    for required_key in ["id", "wbc", "hb", "plt", "age", "sex"]:
+    for required_key in ("id", *CLINICAL_COLUMNS):
         if not column_map.get(required_key):
             raise ValueError(f"Missing required column mapping for: {required_key}")
+    missing_columns = sorted(
+        {column for column in column_map.values() if column and column not in df.columns}
+    )
+    if missing_columns:
+        raise ValueError(f"Excel workbook is missing columns: {', '.join(missing_columns)}")
 
     records: List[Dict] = []
     seen_ids = set()
@@ -137,13 +131,15 @@ def build_manifests_from_excel(
             raise ValueError(f"Duplicate sample_id in Excel: {sample_id}")
         seen_ids.add(sample_id)
 
-        clinical = {
-            "wbc": float(row[column_map["wbc"]]),
-            "hb": float(row[column_map["hb"]]),
-            "plt": float(row[column_map["plt"]]),
-            "age": float(row[column_map["age"]]),
-            "sex": float(row[column_map["sex"]]),
-        }
+        clinical = {}
+        for key in CLINICAL_COLUMNS:
+            column = column_map[key]
+            try:
+                clinical[key] = float(row[column])
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Sample {sample_id} has a non-numeric value in column {column!r}."
+                ) from error
         non_finite = [key for key, value in clinical.items() if not math.isfinite(value)]
         if non_finite:
             raise ValueError(
@@ -210,10 +206,10 @@ def build_manifests_from_excel(
         seed=seed,
     )
 
-    continuous_keys = [key for key in ["wbc", "hb", "plt", "age", "sex"] if key not in set(binary_keys)]
+    continuous_keys = [key for key in CLINICAL_COLUMNS if key not in binary_keys]
     stats = _compute_stats(splits["train"], continuous_keys=continuous_keys, binary_keys=binary_keys)
     stats_payload = {
-        "clinical_order": ["wbc", "hb", "plt", "age", "sex"],
+        "clinical_order": list(CLINICAL_COLUMNS),
         "binary_clinical": list(binary_keys),
         "stats": stats,
     }

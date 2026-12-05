@@ -252,6 +252,7 @@ class ClinicalSCM(BasePGM):
             pyro.condition(self.model, data=obs)()
 
     def guide_pass(self, **obs) -> None:
+        # Clinical variables are observed during fitting, so the guide is empty.
         pass
 
     @torch.no_grad()

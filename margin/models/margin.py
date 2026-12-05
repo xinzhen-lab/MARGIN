@@ -54,14 +54,7 @@ class MAGRINModel(nn.Module):
 
     @torch.no_grad()
     def predict_abm(self, ct: Tensor, clinical: Tensor) -> Dict[str, Tensor]:
-        pseudo_pet = self.synthesis.translate_ct_to_pet(ct)
-        refined_pet = self.causal.refine(pseudo_pet, clinical)
-        abm_logits = self.disentangler.localize(refined_pet, ct)
-        return {
-            "pseudo_pet": pseudo_pet,
-            "refined_pet": refined_pet,
-            "abm_logits": abm_logits,
-        }
+        return self.forward(ct, clinical)
 
     @torch.no_grad()
     def predict_counterfactual_abm(

@@ -29,9 +29,7 @@ class ConvBlock(nn.Module):
             layers.append(nn.LeakyReLU(0.2, inplace=True))
         elif activation == "tanh":
             layers.append(nn.Tanh())
-        elif activation == "none":
-            pass
-        else:
+        elif activation != "none":
             raise ValueError(f"Unsupported activation: {activation}")
         self.block = nn.Sequential(*layers)
 

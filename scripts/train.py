@@ -67,29 +67,6 @@ def _load_checkpoint_into(
     load_module_state(module, checkpoint, module_key)
 
 
-def _validate_samples(dataset: MAGRINDataset, stage: str) -> None:
-    required = ["ct"]
-    if stage in {"synthesis", "hvae", "causal", "full"}:
-        required.append("pet")
-    if stage == "full":
-        required.append("abm_mask")
-
-    missing = []
-    for sample in dataset.samples:
-        missing_keys = [key for key in required if not sample.get(key)]
-        if missing_keys:
-            missing.append((sample["id"], missing_keys))
-        if len(missing) >= 5:
-            break
-    if missing:
-        details = "; ".join(
-            f"{sample_id}: {','.join(keys)}" for sample_id, keys in missing
-        )
-        raise ValueError(
-            f"Manifest is missing required paths for stage '{stage}': {details}"
-        )
-
-
 def _seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -165,8 +142,12 @@ def _run_loader(
                         batch["clinical"],
                         batch["abm_mask"],
                     )
-                    synthesis_out = model.synthesis_losses(
-                        batch["ct"], batch["pet"], use_pool=False
+                    loss_d = model.synthesis.discriminator_loss(
+                        batch["ct"],
+                        batch["pet"],
+                        out["pseudo_pet"],
+                        out["pseudo_ct"],
+                        use_pool=False,
                     )
                 with torch.enable_grad():
                     critic_out = model.disentangler.critic_losses(
@@ -176,7 +157,7 @@ def _run_loader(
                     "loss_generator_total": float(
                         out["loss_generator_total"].detach().item()
                     ),
-                    "loss_d": float(synthesis_out["loss_d"].detach().item()),
+                    "loss_d": float(loss_d.item()),
                     "critic_loss": float(critic_out["critic_loss"].detach().item()),
                     "loss_recon": float(out["loss_recon"].detach().item()),
                     "loss_kl": float(out["loss_kl"].detach().item()),
@@ -258,7 +239,6 @@ def main() -> None:
         with_pet=True,
         with_masks=stage == "full",
     )
-    _validate_samples(dataset, stage)
     loader = DataLoader(
         dataset,
         batch_size=config.optim.batch_size,
@@ -276,7 +256,6 @@ def main() -> None:
             with_pet=True,
             with_masks=stage == "full",
         )
-        _validate_samples(valid_dataset, stage)
         validate_compatible_datasets(dataset, valid_dataset)
         valid_loader = DataLoader(
             valid_dataset,

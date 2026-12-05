@@ -69,7 +69,7 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     resume_checkpoint = None
     if args.resume:
-        resume_checkpoint = load_checkpoint(args.resume, map_location=device)
+        resume_checkpoint = load_checkpoint(args.resume, map_location="cpu")
         if resume_checkpoint.get("stage") != "scm":
             raise ValueError("--resume requires an SCM-stage checkpoint.")
         config = config_from_payload(resume_checkpoint["config"])
