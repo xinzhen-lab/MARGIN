@@ -8,7 +8,8 @@ MARGIN estimates pelvic active bone marrow (ABM) from planning CT, blood counts,
 
 ## Study overview
 
-<img width="1000" height="1284" alt="image" src="https://github.com/user-attachments/assets/98aeccb3-27ad-4036-bd56-05d6daf3b570" />
+<img width="918" height="1169" alt="image" src="https://github.com/user-attachments/assets/7dd7265b-9a5c-46e3-9689-8e20fc651680" />
+
 
 
 A CycleGAN generates pseudo-PET from CT. A conditional hierarchical VAE refines it using blood counts and demographics. The segmentation model combines CT with active marrow features to predict ABM. An optional clinical structural causal model (SCM) propagates interventions through a configured graph.
