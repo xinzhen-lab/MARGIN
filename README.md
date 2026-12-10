@@ -1,6 +1,6 @@
 # MARGIN
 
-**PET-free mapping of active pelvic bone marrow from CT and blood tests**
+**Blood-conditioned Mapping of Active Pelvic Bone Marrow from CT for Marrow-sparing Radiotherapy**
 
 MARGIN estimates pelvic active bone marrow (ABM) from planning CT, blood counts, age, and sex. It uses paired CT/PET data during training and predicts ABM from CT and clinical values at inference.
 
@@ -8,9 +8,8 @@ MARGIN estimates pelvic active bone marrow (ABM) from planning CT, blood counts,
 
 ## Study overview
 
-<p align="center">
-  <img width="470" alt="MARGIN study framework" src="https://github.com/user-attachments/assets/7f96f75f-36be-4d4d-8dd7-337d9dae9f29" />
-</p>
+<img width="1000" height="1284" alt="image" src="https://github.com/user-attachments/assets/98aeccb3-27ad-4036-bd56-05d6daf3b570" />
+
 
 A CycleGAN generates pseudo-PET from CT. A conditional hierarchical VAE refines it using blood counts and demographics. The segmentation model combines CT with active marrow features to predict ABM. An optional clinical structural causal model (SCM) propagates interventions through a configured graph.
 
